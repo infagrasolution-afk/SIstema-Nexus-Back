@@ -35,7 +35,10 @@ class BinLocation(Base, TimestampMixin, TenantMixin, AuditMixin):
 
     id = Column(Integer, primary_key=True, index=True)
     warehouse_id = Column(Integer, ForeignKey("warehouses.id"), nullable=False)
-    code = Column(String, index=True, nullable=False) # e.g. A1-S2-B3 (Aisle 1, Shelf 2, Bin 3)
+    code = Column(String, index=True, nullable=False) # e.g. P-A / E-2 / N-3
+    aisle = Column(String, nullable=True)          # Pasillo
+    shelf = Column(String, nullable=True)          # Estante / Rack
+    level_or_other = Column(String, nullable=True) # Nivel / Gaveta / Otro
     description = Column(String, nullable=True)
     zone = Column(String, nullable=True) # e.g. Cold Storage, Dry, High Value
     
@@ -95,8 +98,17 @@ class Product(Base, TimestampMixin, TenantMixin, AuditMixin):
     unit_of_measure = Column(String, default="unit") # kg, mt, box, etc
     track_serials = Column(Boolean, default=False)
     image_url = Column(String, nullable=True)
+
+    # Ubicación detallada por defecto en almacén
+    default_warehouse_id = Column(Integer, ForeignKey("warehouses.id"), nullable=True)
+    default_bin_id = Column(Integer, ForeignKey("bin_locations.id"), nullable=True)
+    location_aisle = Column(String, nullable=True)   # Pasillo
+    location_shelf = Column(String, nullable=True)   # Estante
+    location_other = Column(String, nullable=True)   # Otro (Nivel / Gaveta / Zona)
     
     category = relationship("Category", back_populates="products")
+    default_warehouse = relationship("Warehouse", foreign_keys=[default_warehouse_id])
+    default_bin = relationship("BinLocation", foreign_keys=[default_bin_id])
     batches = relationship("Batch", back_populates="product")
     movements = relationship("StockMovement", back_populates="product")
 

@@ -5,7 +5,10 @@ from decimal import Decimal
 
 # --- Bins ---
 class BinLocationBase(BaseModel):
-    code: str
+    code: Optional[str] = None
+    aisle: Optional[str] = None
+    shelf: Optional[str] = None
+    level_or_other: Optional[str] = None
     description: Optional[str] = None
     zone: Optional[str] = None
     warehouse_id: int
@@ -54,9 +57,16 @@ class ProductBase(BaseModel):
     max_stock: Decimal = Decimal('0.0000')
     unit_of_measure: str = "unit"
     image_url: Optional[str] = None
+    default_warehouse_id: Optional[int] = None
+    default_bin_id: Optional[int] = None
+    location_aisle: Optional[str] = None
+    location_shelf: Optional[str] = None
+    location_other: Optional[str] = None
 
 class ProductCreate(ProductBase):
     category_id: Optional[int] = None
+    warehouse_name: Optional[str] = None
+    bin_code: Optional[str] = None
 
 class ProductUpdate(BaseModel):
     name: Optional[str] = None
@@ -78,18 +88,30 @@ class ProductUpdate(BaseModel):
     unit_of_measure: Optional[str] = None
     image_url: Optional[str] = None
     category_id: Optional[int] = None
+    default_warehouse_id: Optional[int] = None
+    default_bin_id: Optional[int] = None
+    location_aisle: Optional[str] = None
+    location_shelf: Optional[str] = None
+    location_other: Optional[str] = None
 
 class ProductResponse(ProductBase):
     id: int
     tenant_id: int
     category_id: Optional[int] = None
     stock: Decimal = Decimal('0.0000')
+    default_warehouse_name: Optional[str] = None
+    default_bin_code: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
 
 class InitialStockImport(BaseModel):
     sku: str
     quantity: Decimal
     warehouse_id: int
+    bin_location_id: Optional[int] = None
+    bin_code: Optional[str] = None
+    aisle: Optional[str] = None
+    shelf: Optional[str] = None
+    other_location: Optional[str] = None
     reference: Optional[str] = None
     notes: Optional[str] = None
     name: Optional[str] = None

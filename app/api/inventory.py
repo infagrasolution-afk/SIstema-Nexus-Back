@@ -217,6 +217,84 @@ async def get_discharges(
     return result.scalars().all()
 
 # --- Products ---
+async def _resolve_product_location(
+    db: AsyncSession,
+    tenant_id: int,
+    warehouse_id: Optional[int],
+    warehouse_name: Optional[str],
+    bin_id: Optional[int],
+    bin_code: Optional[str],
+    aisle: Optional[str],
+    shelf: Optional[str],
+    other: Optional[str],
+):
+    """Resuelve o crea Almacén y BinLocation (Pasillo / Estante / Otro) para un producto o carga masiva."""
+    from sqlalchemy import func as sa_func
+    resolved_wh_id = warehouse_id
+    if not resolved_wh_id and warehouse_name and warehouse_name.strip():
+        w_name = warehouse_name.strip()
+        wh_res = await db.execute(
+            select(Warehouse).where(
+                Warehouse.tenant_id == tenant_id,
+                sa_func.lower(Warehouse.name) == w_name.lower(),
+            )
+        )
+        wh = wh_res.scalars().first()
+        if not wh:
+            wh = Warehouse(name=w_name, tenant_id=tenant_id, is_active=True)
+            db.add(wh)
+            await db.flush()
+        resolved_wh_id = wh.id
+
+    c_aisle = (aisle or "").strip() or None
+    c_shelf = (shelf or "").strip() or None
+    c_other = (other or "").strip() or None
+    c_code = (bin_code or "").strip() or None
+
+    resolved_bin_id = bin_id
+    if resolved_bin_id:
+        b_res = await db.execute(
+            select(BinLocation).where(BinLocation.id == resolved_bin_id, BinLocation.tenant_id == tenant_id)
+        )
+        b_obj = b_res.scalars().first()
+        if b_obj:
+            if not c_aisle:
+                c_aisle = b_obj.aisle
+            if not c_shelf:
+                c_shelf = b_obj.shelf
+            if not c_other:
+                c_other = b_obj.level_or_other
+    elif resolved_wh_id and (c_code or c_aisle or c_shelf or c_other):
+        parts = [
+            f"Pasillo {c_aisle}" if c_aisle else "",
+            f"Estante {c_shelf}" if c_shelf else "",
+            c_other or "",
+        ]
+        built_code = c_code or " / ".join([p for p in parts if p])
+        b_res = await db.execute(
+            select(BinLocation).where(
+                BinLocation.tenant_id == tenant_id,
+                BinLocation.warehouse_id == resolved_wh_id,
+                sa_func.lower(BinLocation.code) == built_code.lower(),
+            )
+        )
+        b_obj = b_res.scalars().first()
+        if not b_obj:
+            b_obj = BinLocation(
+                warehouse_id=resolved_wh_id,
+                code=built_code,
+                aisle=c_aisle,
+                shelf=c_shelf,
+                level_or_other=c_other,
+                tenant_id=tenant_id,
+            )
+            db.add(b_obj)
+            await db.flush()
+        resolved_bin_id = b_obj.id
+
+    return resolved_wh_id, resolved_bin_id, c_aisle, c_shelf, c_other
+
+
 @router.get("/products", response_model=List[ProductResponse])
 async def get_products(
     db: AsyncSession = Depends(get_db),
@@ -237,11 +315,18 @@ async def get_products(
     )
     stock_result = await db.execute(stock_stmt)
     stock_dict = {row[0]: row[1] for row in stock_result.all()}
+
+    wh_res = await db.execute(select(Warehouse.id, Warehouse.name).where(Warehouse.tenant_id == tenant_id))
+    wh_names = {r[0]: r[1] for r in wh_res.all()}
+    bin_res = await db.execute(select(BinLocation.id, BinLocation.code).where(BinLocation.tenant_id == tenant_id))
+    bin_codes = {r[0]: r[1] for r in bin_res.all()}
     
     rate_val = CurrencyService.get_bcv_rate()
     rate = Decimal(str(rate_val)) if rate_val and rate_val > 0 else Decimal('1.0')
     for product in products:
         product.stock = Decimal(str(stock_dict.get(product.id, 0.0)))
+        product.default_warehouse_name = wh_names.get(product.default_warehouse_id) if product.default_warehouse_id else None
+        product.default_bin_code = bin_codes.get(product.default_bin_id) if product.default_bin_id else None
         # Stored in Bs, convert to USD for frontend UI
         if product.price is not None:
             product.price = round(Decimal(str(product.price)) / rate, 4)
@@ -274,6 +359,20 @@ async def create_product(
     
     # Convert input USD to Bs using daily exchange rate before storing
     product_data = product_in.model_dump()
+    wh_name = product_data.pop("warehouse_name", None)
+    b_code = product_data.pop("bin_code", None)
+    r_wh, r_bin, r_aisle, r_shelf, r_other = await _resolve_product_location(
+        db, tenant_id,
+        product_data.get("default_warehouse_id"), wh_name,
+        product_data.get("default_bin_id"), b_code,
+        product_data.get("location_aisle"), product_data.get("location_shelf"), product_data.get("location_other"),
+    )
+    product_data["default_warehouse_id"] = r_wh
+    product_data["default_bin_id"] = r_bin
+    product_data["location_aisle"] = r_aisle
+    product_data["location_shelf"] = r_shelf
+    product_data["location_other"] = r_other
+
     if product_data.get("price") is not None:
         product_data["price"] = Decimal(str(product_data["price"])) * rate
     if product_data.get("price_2") is not None:
@@ -332,6 +431,20 @@ async def update_product(
     rate_val = CurrencyService.get_bcv_rate()
     rate = Decimal(str(rate_val)) if rate_val and rate_val > 0 else Decimal('1.0')
     product_data = product_in.model_dump()
+    wh_name = product_data.pop("warehouse_name", None)
+    b_code = product_data.pop("bin_code", None)
+    r_wh, r_bin, r_aisle, r_shelf, r_other = await _resolve_product_location(
+        db, tenant_id,
+        product_data.get("default_warehouse_id"), wh_name,
+        product_data.get("default_bin_id"), b_code,
+        product_data.get("location_aisle"), product_data.get("location_shelf"), product_data.get("location_other"),
+    )
+    product_data["default_warehouse_id"] = r_wh
+    product_data["default_bin_id"] = r_bin
+    product_data["location_aisle"] = r_aisle
+    product_data["location_shelf"] = r_shelf
+    product_data["location_other"] = r_other
+
     if product_data.get("price") is not None:
         product_data["price"] = Decimal(str(product_data["price"])) * rate
     if product_data.get("price_2") is not None:
@@ -428,9 +541,24 @@ async def import_products_bulk(
         cost_bs = Decimal(str(p_in.cost)) * rate if p_in.cost is not None else Decimal('0.0')
         avg_cost_bs = Decimal(str(p_in.average_cost)) * rate if p_in.average_cost is not None else Decimal('0.0')
         
+        product_data = p_in.model_dump()
+        wh_name = product_data.pop("warehouse_name", None)
+        b_code = product_data.pop("bin_code", None)
+        r_wh, r_bin, r_aisle, r_shelf, r_other = await _resolve_product_location(
+            db, tenant_id,
+            product_data.get("default_warehouse_id"), wh_name,
+            product_data.get("default_bin_id"), b_code,
+            product_data.get("location_aisle"), product_data.get("location_shelf"), product_data.get("location_other"),
+        )
+        product_data["default_warehouse_id"] = r_wh
+        product_data["default_bin_id"] = r_bin
+        product_data["location_aisle"] = r_aisle
+        product_data["location_shelf"] = r_shelf
+        product_data["location_other"] = r_other
+
         if existing:
             # Update existing
-            for field, value in p_in.model_dump().items():
+            for field, value in product_data.items():
                 if field == "price":
                     existing.price = price_bs
                 elif field == "price_2":
@@ -445,7 +573,6 @@ async def import_products_bulk(
                     setattr(existing, field, value)
         else:
             # Create new
-            product_data = p_in.model_dump()
             product_data["price"] = price_bs
             product_data["price_2"] = price_2_bs
             product_data["price_3"] = price_3_bs
@@ -487,11 +614,29 @@ async def import_initial_stock(
             errors.append(f"Fila {idx+1}: El SKU '{item.sku}' no existe en el Catálogo de Productos. Créalo primero en Catálogo.")
             continue
             
-        # 2. Inject Initial Stock into Warehouse
+        # 2. Inject Initial Stock into Warehouse (with optional detailed location)
         if item.quantity > 0:
+            r_wh, r_bin, r_aisle, r_shelf, r_other = await _resolve_product_location(
+                db, tenant_id,
+                item.warehouse_id, None,
+                item.bin_location_id, item.bin_code,
+                item.aisle, item.shelf, item.other_location,
+            )
+            if r_wh and not product.default_warehouse_id:
+                product.default_warehouse_id = r_wh
+            if r_bin and not product.default_bin_id:
+                product.default_bin_id = r_bin
+            if r_aisle and not product.location_aisle:
+                product.location_aisle = r_aisle
+            if r_shelf and not product.location_shelf:
+                product.location_shelf = r_shelf
+            if r_other and not product.location_other:
+                product.location_other = r_other
+
             charge = StockChargeCreate(
                 product_id=product.id,
-                warehouse_id=item.warehouse_id,
+                warehouse_id=r_wh or item.warehouse_id,
+                bin_location_id=r_bin,
                 quantity=item.quantity,
                 reference=item.reference or f"Cargo Inicial - Fila {idx+1}",
                 notes=item.notes or "Importación masiva de saldo inicial"
@@ -706,7 +851,15 @@ async def create_bin(
     db: AsyncSession = Depends(get_db),
     tenant_id: int = Depends(get_current_tenant)
 ):
-    new_bin = BinLocation(**bin_in.model_dump(), tenant_id=tenant_id)
+    data = bin_in.model_dump()
+    if not (data.get("code") or "").strip():
+        parts = [
+            f"Pasillo {data['aisle'].strip()}" if (data.get("aisle") or "").strip() else "",
+            f"Estante {data['shelf'].strip()}" if (data.get("shelf") or "").strip() else "",
+            (data.get("level_or_other") or "").strip(),
+        ]
+        data["code"] = " / ".join([p for p in parts if p]) or "UBIC-GENERAL"
+    new_bin = BinLocation(**data, tenant_id=tenant_id)
     db.add(new_bin)
     await db.commit()
     await db.refresh(new_bin)
