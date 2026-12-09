@@ -40,17 +40,28 @@ router = APIRouter()
 
 @router.get("/exchange-rate")
 async def get_exchange_rate(
+    sync_bcv: bool = False,
     db: AsyncSession = Depends(get_db),
     tenant_id: int = Depends(get_current_tenant),
     _: bool = Depends(require_module("inventory")),
 ):
+    # Si no se fuerza sincronización BCV, respetar la tasa Manual configurada por el cliente
+    if not sync_bcv:
+        latest_res = await db.execute(
+            select(ExchangeRateHistory)
+            .where(ExchangeRateHistory.tenant_id == tenant_id)
+            .order_by(ExchangeRateHistory.created_at.desc())
+            .limit(1)
+        )
+        latest = latest_res.scalars().first()
+        if latest and latest.rate and float(latest.rate) > 0:
+            if (latest.provider or "").lower() == "manual":
+                return {"rate": float(latest.rate), "provider": "Manual"}
+
     rate = CurrencyService.get_bcv_rate()
-    
-    # Save to history if it's the latest rate
     new_hist = ExchangeRateHistory(rate=rate, provider="BCV", tenant_id=tenant_id)
     db.add(new_hist)
     await db.commit()
-    
     return {"rate": rate, "provider": "BCV"}
 
 @router.get("/exchange-rate/history")
