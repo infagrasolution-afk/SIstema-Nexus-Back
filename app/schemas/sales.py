@@ -90,6 +90,7 @@ class SaleResponse(SaleBase):
     cash_session_id: Optional[int] = None
     status: str
     voided_reason: Optional[str] = None
+    customer: Optional[CustomerResponse] = None
     details: List[SaleDetailResponse] = []
     model_config = ConfigDict(from_attributes=True)
 

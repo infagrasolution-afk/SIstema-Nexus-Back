@@ -183,7 +183,7 @@ class SalesService:
 
         await db.commit()
         await db.refresh(new_sale)
-        await db.refresh(new_sale, ["details"])
+        await db.refresh(new_sale, ["details", "customer"])
 
         # ── Envío automático a la API REST del Proveedor de Factura Digital (si está activo) ──
         if new_sale.status == "COMPLETED":
@@ -209,7 +209,7 @@ class SalesService:
                     full_sale = full_sale_res.scalars().first()
                     if full_sale:
                         await DigitalInvoiceService.transmit_to_provider_api(db, full_sale, tenant_obj)
-                        await db.refresh(new_sale)
+                        await db.refresh(new_sale, ["details", "customer"])
             except Exception as api_err:
                 print(f"Notice: Auto-send digital invoice API skipped/failed: {api_err}")
 
