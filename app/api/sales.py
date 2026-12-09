@@ -105,6 +105,25 @@ async def get_on_hold_sales(
     )
     return result.scalars().all()
 
+@router.delete("/{sale_id}/on-hold")
+async def delete_on_hold_sale(
+    sale_id: int,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: int = Depends(get_current_tenant),
+    _: bool = Depends(require_module("sales")),
+):
+    """Descarta/elimina una venta en espera (ON_HOLD) sin afectar inventario."""
+    result = await db.execute(
+        select(Sale)
+        .where(Sale.id == sale_id, Sale.tenant_id == tenant_id, Sale.status == "ON_HOLD")
+    )
+    sale = result.scalars().first()
+    if not sale:
+        raise HTTPException(status_code=404, detail="Venta en espera no encontrada")
+    sale.status = "CANCELLED"
+    await db.commit()
+    return {"message": "Venta en espera eliminada", "id": sale_id}
+
 @router.put("/{sale_id}/complete")
 async def complete_on_hold_sale(
     sale_id: int,
