@@ -51,7 +51,10 @@ class SupplierResponse(SupplierCreate):
 # ── Purchase Detail Schemas ───────────────────────────────────────────────────
 
 class PurchaseDetailBase(BaseModel):
-    product_id: int
+    product_id: Optional[int] = None
+    sku: Optional[str] = None
+    name: Optional[str] = None
+    sale_price: Optional[Decimal] = None
     quantity: Decimal
     cost_price: Decimal
 

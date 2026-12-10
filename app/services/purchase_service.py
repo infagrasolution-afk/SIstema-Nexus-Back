@@ -53,15 +53,63 @@ class PurchaseService:
         db.add(new_purchase)
         await db.flush()
 
-        for detail in purchase_in.details:
+        for idx, detail in enumerate(purchase_in.details, start=1):
             qty = Decimal(str(detail.quantity))
             cost = Decimal(str(detail.cost_price))
             detail_subtotal = qty * cost
             subtotal += detail_subtotal
 
+            product = None
+            if detail.product_id and detail.product_id > 0:
+                res_p = await db.execute(
+                    select(Product).where(Product.id == detail.product_id, Product.tenant_id == tenant_id)
+                )
+                product = res_p.scalars().first()
+
+            clean_sku = (detail.sku or "").strip()
+            clean_name = (detail.name or "").strip()
+
+            if not product and clean_sku:
+                res_p = await db.execute(
+                    select(Product).where(
+                        func.lower(Product.sku) == clean_sku.lower(),
+                        Product.tenant_id == tenant_id
+                    )
+                )
+                product = res_p.scalars().first()
+
+            if not product:
+                if not clean_sku and not clean_name:
+                    raise ValueError(f"Línea #{idx}: debe seleccionar un producto o indicar SKU y Nombre")
+                final_sku = clean_sku or f"SKU-{new_purchase.id}-{idx}"
+                final_name = clean_name or final_sku
+                sale_price_val = (
+                    Decimal(str(detail.sale_price))
+                    if detail.sale_price and Decimal(str(detail.sale_price)) > Decimal('0.0000')
+                    else (cost * Decimal('1.30')).quantize(Decimal('0.01'))
+                )
+                product = Product(
+                    sku=final_sku,
+                    name=final_name,
+                    cost=cost,
+                    average_cost=cost,
+                    price=sale_price_val,
+                    default_warehouse_id=purchase_in.warehouse_id or 1,
+                    tenant_id=tenant_id,
+                )
+                db.add(product)
+                await db.flush()
+            else:
+                if clean_name and product.name != clean_name:
+                    product.name = clean_name
+                if detail.sale_price and Decimal(str(detail.sale_price)) > Decimal('0.0000'):
+                    product.price = Decimal(str(detail.sale_price))
+
+            resolved_product_id = product.id
+
             new_detail = PurchaseDetail(
                 purchase_id=new_purchase.id,
-                product_id=detail.product_id,
+                product_id=resolved_product_id,
                 quantity=qty,
                 cost_price=cost,
                 subtotal=detail_subtotal,
@@ -72,29 +120,26 @@ class PurchaseService:
 
             # Si no es borrador, actualizar inventario y costo promedio ponderado
             if not purchase_in.draft:
-                result = await db.execute(select(Product).where(Product.id == detail.product_id))
-                product = result.scalars().first()
-                if product:
-                    stock_stmt = select(func.sum(StockSummary.quantity)).where(
-                        StockSummary.product_id == product.id,
-                        StockSummary.tenant_id == tenant_id
-                    )
-                    current_stock = await db.scalar(stock_stmt) or Decimal('0.0000')
-                    current_stock = Decimal(str(current_stock))
-                    avg_cost = Decimal(str(product.average_cost or 0.0))
+                stock_stmt = select(func.sum(StockSummary.quantity)).where(
+                    StockSummary.product_id == resolved_product_id,
+                    StockSummary.tenant_id == tenant_id
+                )
+                current_stock = await db.scalar(stock_stmt) or Decimal('0.0000')
+                current_stock = Decimal(str(current_stock))
+                avg_cost = Decimal(str(product.average_cost or 0.0))
 
-                    if current_stock > Decimal('0.0000'):
-                        total_val = current_stock * avg_cost
-                        new_val = qty * cost
-                        product.average_cost = (total_val + new_val) / (current_stock + qty)
-                    else:
-                        product.average_cost = cost
-                    product.cost = cost
+                if current_stock > Decimal('0.0000'):
+                    total_val = current_stock * avg_cost
+                    new_val = qty * cost
+                    product.average_cost = (total_val + new_val) / (current_stock + qty)
+                else:
+                    product.average_cost = cost
+                product.cost = cost
 
                 # Entrada en WMS
                 await WMSService.register_movement(
                     db=db,
-                    product_id=detail.product_id,
+                    product_id=resolved_product_id,
                     warehouse_id=purchase_in.warehouse_id or 1,
                     movement_type=MovementType.IN,
                     movement_subtype=MovementSubtype.PURCHASE,
