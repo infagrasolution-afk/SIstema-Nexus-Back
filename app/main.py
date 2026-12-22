@@ -228,8 +228,15 @@ async def root():
 
 
 @app.get("/health")
-async def health_check():
-    """Endpoint de monitoreo utilizado por Render para verificar la salud del backend."""
+async def health_check(check_db: bool = False):
+    """Endpoint de monitoreo para Render/UptimeRobot. Solo consulta la BD si check_db=true para no consumir CU-hrs de Neon en pings."""
+    if not check_db:
+        return {
+            "status": "healthy",
+            "database": "skipped",
+            "version": settings.VERSION
+        }
+
     db_healthy = False
     try:
         async with master_engine.connect() as conn:
